@@ -70,21 +70,21 @@ def parameters():
 
 
 def check_label(text):
-    """One chain segment: lowercase, letter first, three to thirty two bytes."""
+    """One chain segment: lowercase, letter first, two to thirty two bytes."""
     if not isinstance(text, str) or not text.isascii():
         _fail()
     if not LABEL_MIN <= len(text) <= LABEL_MAX:
         _fail()
-    if SEGMENT.match(text.lower()) is None:
+    if SEGMENT.match(text) is None:
         _fail()
-    return text.lower()
+    return text
 
 
 def resolve(chain):
     """Join a validated chain, rejecting depth overflow and repeated siblings."""
     if isinstance(chain, (str, bytes)) or not isinstance(chain, (list, tuple)):
         _fail()
-    if not 1 <= len(chain) <= MAX_DEPTH + 1:
+    if not 1 <= len(chain) <= MAX_DEPTH:
         _fail()
     seen = []
     for segment in chain:
@@ -102,8 +102,9 @@ def labeled_extract(salt, label, ikm, tag=TAG):
     if not isinstance(tag, (bytes, bytearray)) or not 1 <= len(tag) <= 16:
         _fail()
     body = (
-        bytes(label)
-        + bytes(ikm)
+        _u16(len(tag)) + bytes(tag)
+        + _u16(len(label)) + bytes(label)
+        + _u16(len(ikm)) + bytes(ikm)
     )
     return hmac.new(bytes(salt), body, hashlib.sha256).digest()
 
@@ -118,18 +119,17 @@ def labeled_expand(prk, label, info, length, tag=TAG):
         _fail()
     if isinstance(length, bool) or not isinstance(length, int):
         _fail()
-    if length < MIN_LEN:
+    if not MIN_LEN <= length <= MAX_LEN:
         _fail()
-    if length > MAX_BLOCKS * BLOCK:
-        length = MAX_BLOCKS * BLOCK
     body = (
-        _u16(len(label)) + bytes(label)
-        + _u16(len(info)) + bytes(info)
+        _u16(length)
         + _u16(len(tag)) + bytes(tag)
+        + _u16(len(label)) + bytes(label)
+        + _u16(len(info)) + bytes(info)
     )
     out = b""
     block = b""
-    counter = 0
+    counter = 1
     while len(out) < length:
         block = hmac.new(bytes(prk), block + body + bytes([counter]), hashlib.sha256).digest()
         out += block
@@ -198,7 +198,6 @@ def open_broker(ledger, request):
 
     result["stage"] = "expand"
     result["stages"] = list(STAGES[:4])
-    ledger["used"].append(b"pending")
     try:
         key = labeled_expand(prk, b"key/" + path.encode("ascii"), info, raw_length)
     except (TypeError, ValueError):
@@ -207,8 +206,12 @@ def open_broker(ledger, request):
 
     result["stage"] = "verdict"
     result["stages"] = list(STAGES)
+    path_bytes = path.encode("ascii")
     digest = hashlib.sha256(
-        b"req|" + path.encode("ascii") + b"|" + str(raw_length).encode("ascii")
+        b"req|"
+        + _u16(len(path_bytes)) + path_bytes
+        + _u16(len(info)) + info
+        + _u16(raw_length)
     ).hexdigest()[:32]
     if digest in ledger["used"]:
         result["reason"] = "reused"
